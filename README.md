@@ -24,6 +24,15 @@ the range into non-overlapping requests of at most 2,000 candles, runs at most
 `max_concurrency` (default 8) at a time, and returns rows de-duplicated by `time` in
 ascending order. Delta itself returns each page newest first.
 
+The same candle history serves derived series through symbol prefixes, with the same
+batching:
+
+| Method | Delta symbol | Values |
+| --- | --- | --- |
+| `fetch_funding_ohlcv` | `FUNDING:{symbol}` | Funding rate in percent |
+| `fetch_mark_price_ohlcv` | `MARK:{symbol}` | Mark price |
+| `fetch_open_interest_ohlcv` | `OI:{symbol}` | Open interest in the underlying asset (not contracts) |
+
 For streaming, pass channel definitions and an async message callback to
 `DeltaWebSocketStream`. This layer yields decoded exchange messages; it deliberately
 does not impose application schemas or mutate application state.

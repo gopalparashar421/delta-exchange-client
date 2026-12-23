@@ -154,6 +154,30 @@ class DeltaExchangeClient(DeltaHttpClient):
                 by_time.setdefault(int(row["time"]), row)
         return [by_time[t] for t in sorted(by_time)]
 
+    async def fetch_funding_ohlcv(
+        self, *, symbol: str, resolution: str, start: int, end: int, **kwargs: Any
+    ) -> list[dict[str, Any]]:
+        """Funding-rate candles (``FUNDING:{symbol}``); values are the funding rate in percent."""
+        return await self.fetch_ohlcv(
+            symbol=f"FUNDING:{symbol}", resolution=resolution, start=start, end=end, **kwargs
+        )
+
+    async def fetch_mark_price_ohlcv(
+        self, *, symbol: str, resolution: str, start: int, end: int, **kwargs: Any
+    ) -> list[dict[str, Any]]:
+        """Mark-price candles (``MARK:{symbol}``)."""
+        return await self.fetch_ohlcv(
+            symbol=f"MARK:{symbol}", resolution=resolution, start=start, end=end, **kwargs
+        )
+
+    async def fetch_open_interest_ohlcv(
+        self, *, symbol: str, resolution: str, start: int, end: int, **kwargs: Any
+    ) -> list[dict[str, Any]]:
+        """Open-interest candles (``OI:{symbol}``); values are in the underlying asset, not contracts."""
+        return await self.fetch_ohlcv(
+            symbol=f"OI:{symbol}", resolution=resolution, start=start, end=end, **kwargs
+        )
+
     async def get_orders(self, *, product_id: int | None = None, state: str | None = None) -> Any:
         params = {key: value for key, value in {"product_id": product_id, "state": state}.items() if value is not None}
         return await self.request_async("GET", "/v2/orders", params=params or None, require_auth=True)

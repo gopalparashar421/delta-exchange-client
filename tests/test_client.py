@@ -136,6 +136,27 @@ async def test_fetch_ohlcv_bounds_concurrent_requests() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "prefix"),
+    [
+        ("fetch_funding_ohlcv", "FUNDING:"),
+        ("fetch_mark_price_ohlcv", "MARK:"),
+        ("fetch_open_interest_ohlcv", "OI:"),
+    ],
+)
+async def test_derived_candle_helpers_use_the_symbol_prefix(method: str, prefix: str) -> None:
+    client = DeltaExchangeClient()
+    client.get_ohlcv = AsyncMock(side_effect=_candles_between({(0, 300): [0, 300]}))
+
+    rows = await getattr(client, method)(symbol="ETHUSD", resolution="5m", start=0, end=300)
+
+    assert [row["time"] for row in rows] == [0, 300]
+    assert client.get_ohlcv.await_args.kwargs == {
+        "symbol": f"{prefix}ETHUSD", "resolution": "5m", "start": 0, "end": 300,
+    }
+
+
+@pytest.mark.asyncio
 async def test_fetch_ohlcv_rejects_non_list_pages() -> None:
     client = DeltaExchangeClient()
     client.get_ohlcv = AsyncMock(return_value={"error": "unexpected"})
