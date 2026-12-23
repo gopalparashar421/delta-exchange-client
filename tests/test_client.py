@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import hmac
 import json
@@ -10,6 +11,8 @@ from delta_exchange_client import (
     DeltaExchangeClient,
     DeltaExchangeError,
     DeltaWebSocketStream,
+    candle_windows,
+    resolution_seconds,
 )
 
 
@@ -49,18 +52,95 @@ def test_private_auth_and_subscription_messages_are_json() -> None:
     }
 
 
+def test_candle_windows_are_inclusive_and_never_overlap() -> None:
+    assert candle_windows(0, 250, bar_seconds=1, max_candles=100) == [(0, 99), (100, 199), (200, 250)]
+    assert candle_windows(0, 600, bar_seconds=300, max_candles=2) == [(0, 300), (600, 600)]
+    assert candle_windows(60, 60, bar_seconds=60, max_candles=2000) == [(60, 60)]
+    assert candle_windows(61, 60, bar_seconds=60, max_candles=2000) == []
+    with pytest.raises(ValueError):
+        candle_windows(0, 10, bar_seconds=0, max_candles=10)
+
+
+def test_resolution_seconds_rejects_unknown_resolution() -> None:
+    assert resolution_seconds("5m") == 300
+    assert resolution_seconds("1d") == 86_400
+    with pytest.raises(ValueError, match="7m"):
+        resolution_seconds("7m")
+
+
+def _candles_between(times: dict[tuple[int, int], list[int]]):
+    async def get_ohlcv(*, symbol: str, resolution: str, start: int, end: int):
+        return [{"time": t, "close": float(t)} for t in reversed(times[(start, end)])]  # Delta pages are newest first
+
+    return get_ohlcv
+
+
 @pytest.mark.asyncio
 async def test_fetch_ohlcv_batches_under_request_limit() -> None:
     client = DeltaExchangeClient()
-    client.get_ohlcv = AsyncMock(side_effect=[[1], [2], [3]])
+    client.get_ohlcv = AsyncMock(
+        side_effect=_candles_between({(0, 99): [0, 50], (100, 199): [100, 150], (200, 250): [200, 250]})
+    )
 
     rows = await client.fetch_ohlcv(
         symbol="ETHUSD", resolution="1m", start=0, end=250, bar_seconds=1, max_candles=100
     )
 
-    assert rows == [1, 2, 3]
-    assert [call.kwargs["start"] for call in client.get_ohlcv.await_args_list] == [0, 100, 200]
-    assert [call.kwargs["end"] for call in client.get_ohlcv.await_args_list] == [100, 200, 250]
+    assert [row["time"] for row in rows] == [0, 50, 100, 150, 200, 250]
+    calls = sorted((c.kwargs["start"], c.kwargs["end"]) for c in client.get_ohlcv.await_args_list)
+    assert calls == [(0, 99), (100, 199), (200, 250)]
+
+
+@pytest.mark.asyncio
+async def test_fetch_ohlcv_derives_bar_seconds_and_fetches_a_single_candle() -> None:
+    client = DeltaExchangeClient()
+    client.get_ohlcv = AsyncMock(side_effect=_candles_between({(300, 300): [300]}))
+
+    rows = await client.fetch_ohlcv(symbol="ETHUSD", resolution="5m", start=300, end=300)
+
+    assert rows == [{"time": 300, "close": 300.0}]
+    assert await client.fetch_ohlcv(symbol="ETHUSD", resolution="5m", start=600, end=300) == []
+
+
+@pytest.mark.asyncio
+async def test_fetch_ohlcv_dedupes_rows_by_candle_time() -> None:
+    client = DeltaExchangeClient()
+    client.get_ohlcv = AsyncMock(side_effect=_candles_between({(0, 60): [0, 60], (120, 120): [60, 120]}))
+
+    rows = await client.fetch_ohlcv(symbol="ETHUSD", resolution="1m", start=0, end=120, max_candles=2)
+
+    assert [row["time"] for row in rows] == [0, 60, 120]
+
+
+@pytest.mark.asyncio
+async def test_fetch_ohlcv_bounds_concurrent_requests() -> None:
+    in_flight = peak = 0
+
+    async def get_ohlcv(*, symbol: str, resolution: str, start: int, end: int):
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        await asyncio.sleep(0)
+        in_flight -= 1
+        return [{"time": start}]
+
+    client = DeltaExchangeClient()
+    client.get_ohlcv = get_ohlcv
+
+    rows = await client.fetch_ohlcv(
+        symbol="ETHUSD", resolution="1m", start=0, end=60 * 99, max_candles=1, max_concurrency=3
+    )
+
+    assert len(rows) == 100
+    assert peak == 3
+
+
+@pytest.mark.asyncio
+async def test_fetch_ohlcv_rejects_non_list_pages() -> None:
+    client = DeltaExchangeClient()
+    client.get_ohlcv = AsyncMock(return_value={"error": "unexpected"})
+    with pytest.raises(DeltaExchangeError, match="expected a list"):
+        await client.fetch_ohlcv(symbol="ETHUSD", resolution="1m", start=0, end=60)
 
 
 @pytest.mark.asyncio

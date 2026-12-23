@@ -16,6 +16,43 @@ from .http import (
     generate_signature,
 )
 
+MAX_CANDLES_PER_REQUEST = 2000
+DEFAULT_MAX_CONCURRENCY = 8
+CANDLE_RESOLUTION_SECONDS: dict[str, int] = {
+    "1m": 60,
+    "3m": 180,
+    "5m": 300,
+    "15m": 900,
+    "30m": 1_800,
+    "1h": 3_600,
+    "2h": 7_200,
+    "4h": 14_400,
+    "6h": 21_600,
+    "1d": 86_400,
+    "1w": 604_800,
+}
+
+
+def resolution_seconds(resolution: str) -> int:
+    """Length of one candle of a Delta ``resolution`` such as ``"5m"``."""
+    try:
+        return CANDLE_RESOLUTION_SECONDS[resolution]
+    except KeyError:
+        raise ValueError(f"unsupported candle resolution: {resolution!r}") from None
+
+
+def candle_windows(start: int, end: int, *, bar_seconds: int, max_candles: int) -> list[tuple[int, int]]:
+    """Split ``[start, end]`` into non-overlapping inclusive windows of at most ``max_candles`` candles."""
+    if bar_seconds <= 0 or max_candles <= 0:
+        raise ValueError("bar_seconds and max_candles must be positive")
+    windows: list[tuple[int, int]] = []
+    cursor = start
+    while cursor <= end:
+        right = min(cursor + (max_candles - 1) * bar_seconds, end)
+        windows.append((cursor, right))
+        cursor = right + bar_seconds
+    return windows
+
 
 class DeltaExchangeClient(DeltaHttpClient):
     """Delta v2 REST client and WebSocket protocol helpers.
@@ -82,26 +119,40 @@ class DeltaExchangeClient(DeltaHttpClient):
         resolution: str,
         start: int,
         end: int,
-        bar_seconds: int,
-        max_candles: int = 2000,
-    ) -> list[Any]:
-        """Fetch raw candle rows, batching requests under Delta's candle limit."""
-        if bar_seconds <= 0 or max_candles <= 0:
-            raise ValueError("bar_seconds and max_candles must be positive")
-        if end <= start:
+        bar_seconds: int | None = None,
+        max_candles: int = MAX_CANDLES_PER_REQUEST,
+        max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
+    ) -> list[dict[str, Any]]:
+        """Fetch candle rows for ``[start, end]`` (inclusive, epoch seconds), ascending by ``time``.
+
+        The range is split into non-overlapping requests of at most ``max_candles`` candles
+        that run with at most ``max_concurrency`` in flight. Rows are de-duplicated by
+        candle ``time``. ``bar_seconds`` defaults to the length of ``resolution``.
+        """
+        if bar_seconds is None:
+            bar_seconds = resolution_seconds(resolution)
+        if max_concurrency <= 0:
+            raise ValueError("max_concurrency must be positive")
+        if end < start:
             return []
-        span = bar_seconds * max_candles
-        windows: list[tuple[int, int]] = []
-        cursor = start
-        while cursor < end:
-            window_end = min(cursor + span, end)
-            windows.append((cursor, window_end))
-            cursor = window_end
+        gate = asyncio.Semaphore(max_concurrency)
+
+        async def window(left: int, right: int) -> list[dict[str, Any]]:
+            async with gate:
+                rows = await self.get_ohlcv(symbol=symbol, resolution=resolution, start=left, end=right)
+            if not isinstance(rows, list):
+                raise DeltaExchangeError(f"candle history for {symbol} returned {type(rows).__name__}, expected a list")
+            return rows
+
         parts = await asyncio.gather(*(
-            self.get_ohlcv(symbol=symbol, resolution=resolution, start=left, end=right)
-            for left, right in windows
+            window(left, right)
+            for left, right in candle_windows(start, end, bar_seconds=bar_seconds, max_candles=max_candles)
         ))
-        return [row for part in parts if part for row in part]
+        by_time: dict[int, dict[str, Any]] = {}
+        for part in parts:
+            for row in part:
+                by_time.setdefault(int(row["time"]), row)
+        return [by_time[t] for t in sorted(by_time)]
 
     async def get_orders(self, *, product_id: int | None = None, state: str | None = None) -> Any:
         params = {key: value for key, value in {"product_id": product_id, "state": state}.items() if value is not None}

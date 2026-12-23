@@ -15,10 +15,14 @@ client = DeltaExchangeClient(
 )
 products = await client.get_products()
 candles = await client.fetch_ohlcv(
-    symbol="ETHUSD", resolution="1m", start=1_700_000_000,
-    end=1_700_003_600, bar_seconds=60,
+    symbol="ETHUSD", resolution="1m", start=1_700_000_000, end=1_700_003_600,
 )
 ```
+
+`fetch_ohlcv` treats `start` and `end` as inclusive candle times (epoch seconds). It splits
+the range into non-overlapping requests of at most 2,000 candles, runs at most
+`max_concurrency` (default 8) at a time, and returns rows de-duplicated by `time` in
+ascending order. Delta itself returns each page newest first.
 
 For streaming, pass channel definitions and an async message callback to
 `DeltaWebSocketStream`. This layer yields decoded exchange messages; it deliberately
