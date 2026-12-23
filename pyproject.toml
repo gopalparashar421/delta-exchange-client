@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "delta-exchange-client"
-version = "0.1.0"
+version = "0.2.0"
 description = "Async and synchronous REST plus WebSocket client for Delta Exchange v2"
 readme = "README.md"
 requires-python = ">=3.10"
